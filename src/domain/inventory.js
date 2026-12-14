@@ -42,9 +42,25 @@ function getTier(store, tierId) {
 }
 
 export function createEvent(store, { title, city, venue = '', startsAt, organizerId }) {
-  const date = new Date(startsAt);
-  if (Number.isNaN(date.getTime())) {
-    throw new DomainError('VALIDATION', 'startsAt must be a valid date');
+  if (typeof startsAt !== 'string') {
+    throw new DomainError('VALIDATION', 'startsAt must be a valid ISO date');
+  }
+  const dateText = startsAt.trim();
+  const dateOnly = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateText);
+  const dateTime = /^(\d{4})-(\d{2})-(\d{2})T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2})$/.exec(dateText);
+  const dateParts = dateOnly ?? dateTime;
+  const date = new Date(dateText);
+  if (!dateParts || Number.isNaN(date.getTime())) {
+    throw new DomainError('VALIDATION', 'startsAt must be a valid ISO date');
+  }
+  const [year, month, day] = dateParts.slice(1).map(Number);
+  const calendarDate = new Date(Date.UTC(year, month - 1, day));
+  if (
+    calendarDate.getUTCFullYear() !== year ||
+    calendarDate.getUTCMonth() !== month - 1 ||
+    calendarDate.getUTCDate() !== day
+  ) {
+    throw new DomainError('VALIDATION', 'startsAt must be a valid ISO date');
   }
   const event = {
     id: newId(),
@@ -77,6 +93,48 @@ export function addTier(store, eventId, { name, priceCents, capacity }) {
   store.waitlists.set(tier.id, new Queue());
   event.tierIds.push(tier.id);
   return tier;
+}
+
+export function publishEvent(store, eventId) {
+  const event = store.events.get(eventId);
+  if (!event) throw new DomainError('NOT_FOUND', 'Event not found');
+  if (event.tierIds.length === 0) {
+    throw new DomainError('INVALID_STATE', 'An event needs at least one ticket tier before it can be published');
+  }
+  event.status = 'published';
+  return event;
+}
+
+export function unpublishEvent(store, eventId) {
+  const event = store.events.get(eventId);
+  if (!event) throw new DomainError('NOT_FOUND', 'Event not found');
+  event.status = 'draft';
+  return event;
+}
+
+export function listEventSummaries(store, { publishedOnly = true } = {}) {
+  const summaries = [];
+  for (const event of store.events.values()) {
+    if (publishedOnly && event.status !== 'published') continue;
+    const tiers = event.tierIds.map((tierId) => {
+      const tier = store.tiers.get(tierId);
+      return tier ? { ...tier } : null;
+    }).filter(Boolean);
+    const prices = tiers.map((tier) => tier.priceCents).filter(Number.isInteger);
+    summaries.push({
+      id: event.id,
+      organizerId: event.organizerId,
+      title: event.title,
+      city: event.city,
+      venue: event.venue,
+      startsAt: event.startsAt,
+      status: event.status,
+      tiers,
+      cheapestPriceCents: prices.length > 0 ? Math.min(...prices) : undefined,
+      seatsLeft: tiers.reduce((total, tier) => total + (tier.capacity - tier.sold), 0),
+    });
+  }
+  return summaries;
 }
 
 export function seatsLeft(tier) {
